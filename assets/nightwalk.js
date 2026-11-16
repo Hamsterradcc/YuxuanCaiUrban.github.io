@@ -49,7 +49,7 @@
     {id:'open', label:'OPEN DATA', anchor:[{txt:'OPEN DATA'},{kind:'led'}], zoom:3, topic:'open tools',
      copy:'OPEN DATA is about sharing. I build open websites where anyone can find city datasets, try urban AI models, and meet other researchers.',
      cat:'platforms'},
-    {id:'street', label:'24H', anchor:[{txt:'24H'}], zoom:3, ay:0.36, flip:true, ground:true,
+    {id:'street', label:'24H', anchor:[{txt:'24H'}], zoom:3, ay:0.36, ground:true,
      copy:'Last stop, the all-night shop. The tour ends here. The Projects page lists every paper and project, grouped by the same topics as these signs.',
      to:{page:'projects',name:'All projects'}},
   ];
