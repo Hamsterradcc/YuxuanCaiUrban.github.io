@@ -225,7 +225,8 @@
   }
   drawPortrait(0,false);
   let portTimer=null,portFrame=0,portTick=0;
-  function startPortrait(){stopPortrait();if(REDUCE)return;portTimer=setInterval(()=>{portFrame^=1;portTick++;drawPortrait(portFrame,portTick%7===6);},700);}
+  // a blink is a flick, not a nap: the shut frame holds for 150ms of its tick
+  function startPortrait(){stopPortrait();if(REDUCE)return;portTimer=setInterval(()=>{portFrame^=1;portTick++;const blink=portTick%7===6;drawPortrait(portFrame,blink);if(blink)setTimeout(()=>{if(portTimer)drawPortrait(portFrame,false);},150);},700);}
   function stopPortrait(){if(portTimer)clearInterval(portTimer);portTimer=null;}
 
   // ── camera ─────────────────────────────────────────────────────────────
