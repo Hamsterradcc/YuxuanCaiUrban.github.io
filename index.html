@@ -228,6 +228,8 @@ main#content{max-width:var(--maxw);margin:0 auto;padding:0 clamp(20px,5vw,40px)}
 .meta-v a:hover{border-bottom-color:var(--accent)}
 
 /* RESEARCH */
+/* the three numbered cards: their own inner margin (the shared .card rule sets none) */
+.r-card{padding:36px 30px 32px}
 .r-card .r-n{font-family:var(--display);font-weight:700;font-size:38px;color:var(--line2);line-height:1;margin-bottom:14px}
 .r-card:hover .r-n{color:var(--accent)}
 .r-card h3{font-family:var(--display);font-weight:600;font-size:18px;margin-bottom:10px;line-height:1.25}
@@ -383,12 +385,16 @@ a.nd-text:hover,a.nd-text:focus-visible{color:var(--accent);text-decoration:unde
   .about-photo{max-width:260px}
   .contact-grid{grid-template-columns:1fr;gap:36px}
   .grid-3{grid-template-columns:1fr}
+  .r-card{padding:28px 24px 26px}
   .aw-grid{grid-template-columns:1fr}
   .topnav{display:none}
   .globe-legend{display:none}
   .globe-panel{height:clamp(260px,40vh,360px)}
   .scroll-hint{display:none}
   .hero-content{top:auto;bottom:64px;transform:none;right:clamp(20px,5vw,72px)}
+  /* here the copy lies over the street itself, not beside it: the small type
+     carries more of its own contrast instead of the scene being dimmed for it */
+  .hero-sub{color:#d6cfe2;text-shadow:0 0 3px rgba(5,7,14,1),0 0 8px rgba(5,7,14,.95),0 0 16px rgba(5,7,14,.9)}
   .paper-row{grid-template-columns:46px 1fr;gap:6px 14px}
   .p-actions{flex-direction:row;grid-column:2;margin-top:8px}
   .section-tabs{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:64vw}
@@ -1667,8 +1673,46 @@ const HOME=CITIES[0];
   const mix=(a,b,k)=>{const A=hex2rgb(a),B=hex2rgb(b);return 'rgb('+Math.round(A[0]+(B[0]-A[0])*k)+','+Math.round(A[1]+(B[1]-A[1])*k)+','+Math.round(A[2]+(B[2]-A[2])*k)+')';};
 
   const mkCanvas=()=>document.createElement('canvas');
-  const Lsky=mkCanvas(),Lback=mkCanvas(),Lmid=mkCanvas(),Lnear=mkCanvas();
+  const Lsky=mkCanvas(),Lback=mkCanvas(),Lmid=mkCanvas(),Lnear=mkCanvas(),Lfront=mkCanvas();
   let sunSprite=null,sunX=0,sunY=0,sunR=0;
+
+  // ── the street, described once ──
+  // The bake and the traffic loop each carried their own idea of where the road
+  // began (22% and 34% of the ground band), so the cars ran along the lane paint
+  // instead of between it. Everything below the building line reads its geometry
+  // from here. Far to near: pavement, kerb, far lane, centre line, near lane,
+  // the kerb on OUR side, and the pavement the viewer stands on behind a guard
+  // rail. That last strip is what the picture was missing — the rail used to
+  // stand in the carriageway, which is why the road kept reading as a canal.
+  function street(){
+    const roadY=snap(gY+(H-gY)*0.22);
+    const kerbY=snap(H-PX*11);                    // top of the near kerb
+    const railTop=kerbY-PX*12;                    // guard rail standing on it
+    const open=Math.max(PX*18,railTop-roadY);     // road seen clear of the rail
+    return {roadY,kerbY,railTop,open,
+            centre:snap(roadY+open*0.52),
+            laneFar:snap(roadY+open*0.42),        // where each lane's wheels touch
+            laneNear:railTop-PX*2,
+            cwC:snap(W*0.445)+PX*14,              // the crossing's centre line…
+            cwHalf:f=>PX*(11+Math.round(f*3))};   // …and half-width, widening toward us
+  }
+  // ── overhead wires ──
+  // Three spans that used to run from one frame edge to the other with nothing
+  // holding them up. They hang from a utility pole on our pavement now (baked in
+  // bakeFront) and leave the frame on the left toward the next pole along.
+  const poleX=()=>snap(W-PX*13);
+  const wireSpecs=()=>[[snap(gY*0.05),snap(gY*0.12),0.0],
+                       [snap(gY*0.085),snap(gY*0.14),1.4],
+                       [snap(gY*0.12),snap(gY*0.10),2.7]];
+  function wireAt(wr,x,sway){
+    const px=poleX(), xL=-W*0.06;
+    if(x<=px){
+      const f=(x-xL)/(px-xL), par=4*f*(1-f);
+      return snap(wr[0]+par*wr[1]+(sway||0)*par);
+    }
+    const f=(x-px)/(W*0.9);
+    return snap(wr[0]+4*f*(1-f)*wr[1]*0.8);
+  }
 
   let buildings=[],flickers=[],beacons=[],signs=[],traffic=[],steamSrcs=[],lightPools=[];
   let fontsRebuilt=false;
@@ -1750,6 +1794,10 @@ const HOME=CITIES[0];
     'L':['10000','10000','10000','10000','10000','10000','11111'],
     'M':['10001','11011','10101','10101','10001','10001','10001'],
     'C':['01110','10001','10000','10000','10000','10001','01110'],
+    'F':['11111','10000','10000','11110','10000','10000','10000'],
+    'K':['10001','10010','10100','11000','10100','10010','10001'],
+    'X':['10001','10001','01010','00100','01010','10001','10001'],
+    'W':['10001','10001','10001','10101','10101','11011','10001'],
     '2':['01110','10001','00001','00010','00100','01000','11111'],
     '4':['00010','00110','01010','10010','11111','00010','00010'],
 
@@ -1946,16 +1994,21 @@ const HOME=CITIES[0];
       }
     });
 
+    // Vehicles hold their lane and their gap. Each lane moves at one speed and
+    // its cars are spaced round a loop longer than the frame, so nothing ever
+    // drives through the car in front — with a random speed each, they merged
+    // into one another every half minute.
     traffic=[];
-    const nCars=Math.max(4,Math.floor(W/(PX*140)));
-    for(let i=0;i<nCars;i++){
-      const lane=i%2;
-      traffic.push({x:R()*W,lane,speed:(0.5+R()*0.45)*(lane===0?1:-1),
-        // car bodies were within ~12 RGB units of the road colour and vanished;
-        // these sit 25-30 units clear of #1e1828 while staying in the palette family
-        body:['#342850','#3a2f58','#2e2348'][Math.floor(R()*3)],
-        trim:NEON[Math.floor(R()*NEON.length)],head:R()<0.8});
-    }
+    const loopW=W+PX*160;
+    const BODY=['#3d3260','#2e3f5e','#54324e','#2f4b52','#5c5674'];
+    [['sedan','bus','hatch','van'],['taxi','van','sedan']].forEach((kinds,lane)=>{
+      const n=lane===0?Math.max(2,Math.round(W/(PX*230))):Math.max(1,Math.round(W/(PX*300)));
+      for(let i=0;i<n;i++){
+        const kind=kinds[i%kinds.length];
+        traffic.push({lane,kind,x:((i+0.15+R()*0.5)/n)*loopW-PX*80,
+          body:kind==='taxi'?'#7a6532':kind==='bus'?'#2c3a58':BODY[Math.floor(R()*BODY.length)]});
+      }
+    });
   }
 
   // usable span of a building at height y (tiered shapes)
@@ -2950,25 +3003,62 @@ const HOME=CITIES[0];
     // ── 4) background signage: abstract marks only (below the legibility floor)
     // never give the VISION host a second abstract sign — the two boxes fuse
     // into one garbled "EVISION" read
+    //
+    // Street words. These signs used to carry bars at letter rhythm — "below
+    // the legibility floor" — which was true on the 320-column grid and stopped
+    // being true at 640, where a 5x7 glyph stands 14 CSS px tall. A capsule of
+    // dashes beside a sign you CAN read is just an abstract shape, and nine of
+    // them were most of why the street looked like a pattern rather than a
+    // place. They say what a street says now: ordinary shop words, set in the
+    // tube's own colour so the site's words (white-hot, on the route signs)
+    // still lead. A host too small for a word keeps the old marks.
+    const WORDS_V=['HOTEL','BAR','BOOKS','SUSHI','CLUB','BANK','INN'];
+    const WORDS_H=['METRO','DINER','TAXI','BEER','SPA','GYM'];
+    const usedW=new Set();
+    const pickWord=(pool,maxN)=>{const w=pool.find(v=>v.length<=maxN&&!usedW.has(v));if(w)usedW.add(w);return w||null;};
     const absHosts=near.slice(2).filter(b=>b!==shopHost&&b!==greenHost).concat(mid.slice(0,6));
     absHosts.forEach((b,i)=>{
       const col=NEON[(i*2+3)%NEON.length];
       const vert=i%2===0;
-      const bw=vert?PX*6:snap(Math.min(b.w*0.5,PX*22));
-      const bh=vert?snap(Math.min(b.h*0.28,PX*30)):PX*8;
-      const sx=vert?(b.x+b.w/2<W/2?b.x+b.w-PX*2:b.x-bw+PX*2)
-                   :snap(b.x+(b.w-bw)/2);
-      let sy=snap(b.y+U.cornice+PX*6+rnd(b.seed*3.3)*b.h*0.25);
-      // don't let the elevated rail bisect a sign — hop above the guideway
-      const railB=snap(gY*0.50);
-      if(b.layer===1&&sy<railB+PX*12&&sy+bh>railB+PX*2)
-        sy=snap(Math.max(b.y+U.cornice+PX*2,railB-bh-PX*3));
-      if(sy+bh>gY-U.ground+PX*2)return;
-      // yield to pictograms only — brushing against a brand sign is fine (the
-      // GEOAI base sub-sign reads as intentional layering, not a collision)
-      if(hitsSign(sx,sy,bw,bh,PX*4,'picto'))return;
-      // a single glyph cell reads as one big letter; demand at least two
-      if(vert&&bh<PX*18)return;
+      const place=(bw,bh)=>{
+        const sx=vert?(b.x+b.w/2<W/2?b.x+b.w-PX*2:b.x-bw+PX*2)
+                     :snap(b.x+(b.w-bw)/2);
+        let sy=snap(b.y+U.cornice+PX*6+rnd(b.seed*3.3)*b.h*0.25);
+        // don't let the elevated rail bisect a sign — hop above the guideway
+        const railB=snap(gY*0.50);
+        if(b.layer===1&&sy<railB+PX*12&&sy+bh>railB+PX*2)
+          sy=snap(Math.max(b.y+U.cornice+PX*2,railB-bh-PX*3));
+        if(sy+bh>gY-U.ground+PX*2)return null;
+        // yield to pictograms only — brushing against a brand sign is fine (the
+        // GEOAI base sub-sign reads as intentional layering, not a collision)
+        if(hitsSign(sx,sy,bw,bh,PX*4,'picto'))return null;
+        return {sx,sy};
+      };
+      const maxN=Math.min(5,vert?Math.floor((Math.min(b.h*0.42,PX*45)/PX-5)/8)
+                                :Math.floor((Math.min(b.w*0.62,PX*35)/PX-5)/6));
+      let word=maxN>=3?pickWord(vert?WORDS_V:WORDS_H,maxN):null;
+      let bw=0,bh=0,pos=null;
+      if(word){
+        bw=vert?PX*9:PX*(word.length*6+5);
+        bh=vert?PX*(word.length*8+5):PX*11;
+        pos=place(bw,bh);
+        // off-frame, or behind the hero copy — a readable word under the
+        // headline is text behind text, so those hosts keep the quiet marks
+        if(!pos||pos.sx<PX||pos.sx+bw>W-PX||inText(pos.sx,pos.sy,bw,bh)){pos=null;usedW.delete(word);word=null;}
+      }
+      if(!pos){
+        bw=vert?PX*6:snap(Math.min(b.w*0.5,PX*22));
+        bh=vert?snap(Math.min(b.h*0.28,PX*30)):PX*8;
+        // a single glyph cell reads as one big letter; demand at least two
+        if(vert&&bh<PX*18)return;
+        pos=place(bw,bh);
+        if(!pos)return;
+      }
+      const sx=pos.sx, sy=pos.sy;
+      const setWord=g=>{
+        if(vert)for(let c=0;c<word.length;c++)drawText5(g,word[c],PX*2,PX*3+c*PX*8,PX);
+        else drawText5(g,word,PX*3,PX*2,PX);
+      };
       // Two sign languages instead of one (from the monitor-wall reference).
       // Every background sign was the same recipe — dark panel, tube frame,
       // lit marks — so the street read as one shop franchised down the block.
@@ -2982,21 +3072,25 @@ const HOME=CITIES[0];
       const spr=scr?makeSprite(bw,bh,SCREEN,g=>signPanel(g,bw,bh),g=>{
         g.fillStyle=SCREEN;g.fillRect(PX,PX,bw-PX*2,bh-PX*2);
         g.fillStyle=col;
-        if(vert)g.fillRect(PX,PX,bw-PX*2,PX*3);
+        if(word){if(vert)g.fillRect(PX,PX,bw-PX*2,PX);else g.fillRect(PX,PX,PX,bh-PX*2);}   // accent edge
+        else if(vert)g.fillRect(PX,PX,bw-PX*2,PX*3);
         else    g.fillRect(PX,PX,bw-PX*2,PX*2);
-        g.save();g.globalCompositeOperation='destination-out';
-        if(vert) drawMarks(g,PX*2,PX*6,bh-PX*8,bw-PX*4,b.seed*3.9,true);
+        g.save();g.globalCompositeOperation='destination-out';g.fillStyle='#000';
+        if(word) setWord(g);
+        else if(vert) drawMarks(g,PX*2,PX*6,bh-PX*8,bw-PX*4,b.seed*3.9,true);
         else     drawMarks(g,PX*2,PX*4,bw-PX*4,PX*2,b.seed*5.1,false);
         g.restore();
       }):makeSprite(bw,bh,col,g=>signPanel(g,bw,bh),g=>{
         signEmit(g,bw,bh,col,null,0,false);
+        g.fillStyle=col;
+        if(word){setWord(g);return;}
         // abstract marks — reads as signage without degrading into noise
-        g.fillStyle=col;g.globalAlpha=0.9;
+        g.globalAlpha=0.9;
         if(vert) drawMarks(g,PX*2,PX*3,bh-PX*6,bw-PX*4,b.seed*3.9,true);
         else     drawMarks(g,PX*3,PX*3,bw-PX*6,bh-PX*6,b.seed*5.1,false);
         g.globalAlpha=1;
       });
-      signs.push({spr,x:sx,y:sy,ph:i*1.9+0.4,cx:sx+bw/2,w:bw,col,host:b,
+      signs.push({spr,x:sx,y:sy,ph:i*1.9+0.4,cx:sx+bw/2,w:bw,col,host:b,word,
                   box:{x:sx,y:sy,w:bw,h:bh}});
     });
 
@@ -3009,7 +3103,7 @@ const HOME=CITIES[0];
       const lx=snap(W*(0.06+i*0.145));
       if(Math.abs(lx-W*0.80)>=PX*30)lampXs.push(lx);
     }
-    [[hero,NEON[2],0.52],[near[1],NEON[1],0.60]].forEach((spec,li)=>{
+    [[hero,NEON[2],0.52,['MINI MART','MART']],[near[1],NEON[1],0.60,['COFFEE','CAFE']]].forEach((spec,li)=>{
       const b=spec[0];if(!b)return;
       const col=spec[1];
       // widest sub-span of the facade clear of every lamp column
@@ -3026,16 +3120,21 @@ const HOME=CITIES[0];
       spans.sort((a,c)=>(c[1]-c[0])-(a[1]-a[0]));
       if(!spans.length)return;
       const span=spans[0];
-      const bw=Math.min(snap(b.w*spec[2]),snap(span[1]-span[0]-PX*2)),bh=PX*8;
+      const bw=Math.min(snap(b.w*spec[2]),snap(span[1]-span[0]-PX*2));
       if(bw<PX*10)return;
-      const sx=snap(span[0]+(span[1]-span[0]-bw)/2), sy=snap(gY-U.ground-bh-PX);
+      // the shop's name if the fascia is long enough to hold it; otherwise the
+      // old run of marks at letter rhythm
+      const sx=snap(span[0]+(span[1]-span[0]-bw)/2);
+      const word=inText(sx,gY-U.ground-PX*10,bw,PX*9)?null
+                :spec[3].find(v=>(v.length*6-1+4)*PX<=bw)||null;
+      const bh=word?PX*9:PX*8;
+      const sy=snap(gY-U.ground-bh-PX);
       const spr=makeSprite(bw,bh,col,g=>signPanel(g,bw,bh),g=>{
         g.fillStyle=col;
-        // a run of abstract marks at letter rhythm — fascia text seen from across
-        // the street, where the shapes have not resolved into characters yet
-        drawMarks(g,PX*2,PX*2,bw-PX*4,bh-PX*4,b.seed*7.7,false);
+        if(word)drawText5(g,word,snap((bw-(word.length*6-1)*PX)/2),PX,PX);
+        else drawMarks(g,PX*2,PX*2,bw-PX*4,bh-PX*4,b.seed*7.7,false);
       });
-      signs.push({spr,x:sx,y:sy,ph:3.4+li*2.1,cx:sx+bw/2,w:bw,col,host:b,
+      signs.push({spr,x:sx,y:sy,ph:3.4+li*2.1,cx:sx+bw/2,w:bw,col,host:b,word,
                   box:{x:sx,y:sy,w:bw,h:bh}});
     });
 
@@ -3455,26 +3554,34 @@ const HOME=CITIES[0];
     // near rooflines, so the metro actually shows (at the old street height
     // every window of viaduct was walled off behind the near row). The near
     // layer still bakes over it, so piers vanish behind the near buildings.
-    const railY=snap(gY*0.50);
-    g.fillStyle=MID[0];
+    const railY=snap(gY*0.50), deckY=railY+PX*7;
+    // Piers. They were the same value as the towers they stand in front of, so
+    // all but the one that happened to cross open sky disappeared and the
+    // viaduct read as a ruled line through the buildings. Each now carries a
+    // lit flank on the sun's side and a spread cap under the deck.
     for(let px2=snap(PX*14);px2<W;px2+=PX*44){
-      g.fillRect(px2,railY+PX*9,PX*4,gY-railY-PX*9);
-      g.fillRect(px2-PX*2,railY+PX*8,PX*8,PX*2);
+      g.fillStyle=MID[0];
+      g.fillRect(px2,deckY+PX*3,PX*4,gY-deckY-PX*3);
+      g.fillRect(px2-PX*2,deckY+PX*2,PX*8,PX*2);
+      g.fillRect(px2-PX*4,deckY+PX,PX*12,PX);
+      g.fillStyle='#463a58';
+      g.fillRect(px2+(px2<sunX?PX*3:0),deckY+PX*4,PX,gY-deckY-PX*4);
     }
-    g.fillStyle=MID[1];g.fillRect(0,railY+PX*7,W,PX*3);
-    g.fillStyle=MID[4];g.fillRect(0,railY+PX*7,W,PX);
-    g.fillStyle='#0e0918';g.fillRect(0,railY+PX*10,W,PX);
-    // a ruled line reads as a fence; girder ticks below and catenary masts
-    // above are what make it read as a guideway something rides on
-    g.fillStyle='#0e0918';
-    for(let gx=snap(PX*6);gx<W;gx+=PX*11)g.fillRect(gx,railY+PX*10,PX,PX);
+    // deck: a girder deep enough to be a structure, its top flange catching sky
+    g.fillStyle=MID[1];g.fillRect(0,deckY,W,PX*4);
+    g.fillStyle='#5c4a70';g.fillRect(0,deckY,W,PX);
+    g.fillStyle='#0e0918';g.fillRect(0,deckY+PX*4,W,PX);
+    for(let gx=snap(PX*6);gx<W;gx+=PX*11)g.fillRect(gx,deckY+PX*2,PX,PX*2);   // web stiffeners
+    // Overhead line. The masts were four pixels tall and the contact wire ran
+    // through the middle of the cars; both now clear the train's roof, and the
+    // train carries a pantograph up to the wire (drawTrain).
     g.fillStyle=MID[0];
     for(let mx=snap(PX*25);mx<W;mx+=PX*44){
-      g.fillRect(mx,railY+PX*3,PX,PX*4);
-      g.fillRect(mx-PX,railY+PX*3,PX*3,PX);
+      g.fillRect(mx,deckY-PX*13,PX,PX*13);
+      g.fillRect(mx-PX*3,deckY-PX*12,PX*4,PX);
     }
     g.fillStyle=mix(MID[0],'#000000',0.25);
-    g.fillRect(0,railY+PX*4,W,PX);           // contact wire
+    g.fillRect(0,deckY-PX*11,W,PX);          // contact wire
     bakeMidDetails(g);
   }
 
@@ -3498,10 +3605,10 @@ const HOME=CITIES[0];
   function bakeNear(){
     Lnear.width=W;Lnear.height=H;const g=Lnear.getContext('2d');
     buildings.forEach(b=>{if(b.layer===2){bakeBuilding(g,b);bakeSignWall(g,b);}});
-    // ══ GROUND — second-lightest plane in the scene; the road runs off the
-    // bottom edge so the foreground never becomes an empty dead band ══
-    const gh=H-gY;
-    const roadY=snap(gY+gh*0.22), roadH=H-roadY;
+    // ══ GROUND — the far pavement and the carriageway. Geometry comes from
+    // street(); our own kerb, rail and pole are the front layer (bakeFront) ══
+    const st=street();
+    const roadY=st.roadY, roadH=st.kerbY-roadY;
     // pavement recedes: darkest at the building line, slightly lifted at the kerb
     const pw3=[[0.00,mix(G_WALK,'#000000',0.40)],[0.40,mix(G_WALK,'#000000',0.18)],[0.75,G_WALK]];
     pw3.forEach((seg,i)=>{
@@ -3524,23 +3631,33 @@ const HOME=CITIES[0];
     // kerb edge + gutter
     g.fillStyle=G_KERB;g.fillRect(0,roadY-PX*3,W,PX*3);
     g.fillStyle=mix(G_KERB,'#ffffff',0.22);g.fillRect(0,roadY-PX*3,W,PX);
-    g.fillStyle=G_ROAD;g.fillRect(0,roadY,W,roadH);
+    g.fillStyle=G_ROAD;g.fillRect(0,roadY,W,H-roadY);
     g.fillStyle=mix(G_ROAD,'#000000',0.35);g.fillRect(0,roadY,W,PX*2);
-    // lane markings in slight perspective — spacing widens toward the viewer
+    // ── markings: two lanes and one dashed centre line between them. The cars
+    // take their wheel lines from the same street() record, so they run inside
+    // the lanes. The dashes stop for the crossing.
+    const cw0=st.cwC-st.cwHalf(1)-PX*5, cw1=st.cwC+st.cwHalf(1)+PX*5;
     g.fillStyle=G_MARK;
-    const laneA=snap(roadY+roadH*0.34), laneB=snap(roadY+roadH*0.74);
-    for(let x=0;x<W;x+=PX*18)g.fillRect(x,laneA,PX*9,PX);
-    for(let x=PX*9;x<W;x+=PX*26)g.fillRect(x,laneB,PX*13,PX*2);
-    // crosswalk under the hero block
-    const cwX=snap(W*0.42),cwW=PX*44;
-    g.fillStyle=G_MARK;
-    for(let x=cwX;x<cwX+cwW;x+=PX*7){
-      g.fillRect(x,roadY+PX*3,PX*4,roadH-PX*4);
-      // worn: the far end of each stripe fades into the road
-      g.fillStyle=mix(G_MARK,G_ROAD,0.55);
-      g.fillRect(x,roadY+PX*3,PX*4,snap(roadH*0.30));
-      g.fillStyle=G_MARK;
+    for(let x=0;x<W;x+=PX*20){
+      if(x+PX*10>cw0&&x<cw1)continue;
+      g.fillRect(x,st.centre,PX*10,PX);
     }
+    // zebra crossing in front of the bike dock. Seen from the side the bars lie
+    // ALONG the road and stack away from the viewer. The old one stood them on
+    // end — seven posts the full depth of the carriageway — and it read as a
+    // barcode, never as paint on tarmac. Bars thicken and widen toward us; the
+    // far ones are worn.
+    for(let y=roadY+PX*4;y<st.kerbY-PX*2;){
+      const f=(y-roadY)/roadH;
+      const th=f<0.45?PX:PX*2, hw=st.cwHalf(f);
+      g.fillStyle=f<0.25?mix(G_MARK,G_ROAD,0.45):G_MARK;
+      g.fillRect(st.cwC-hw,y,hw*2,th);
+      y+=th+(f<0.45?PX*2:PX*3);
+    }
+    // stop lines, one per lane, each on the side its traffic arrives from
+    g.fillStyle=G_MARK;
+    g.fillRect(cw0,roadY+PX*3,PX,st.centre-roadY-PX*4);
+    g.fillRect(cw1-PX,st.centre+PX*2,PX,st.kerbY-st.centre-PX*3);
     // shopfront light pools — 3 hard steps. Outer/mid are pre-blended solids
     // (the old low-alpha washes were erased by the palette snap); the bright
     // innermost step keeps its alpha since it survives quantisation on its own.
@@ -3572,37 +3689,41 @@ const HOME=CITIES[0];
       g.fillRect(px2+PX*2,py+PX,pw-PX*5,PX);
       g.globalAlpha=1;
     });
-    // ══ WET-ROAD REFLECTIONS — shortened dark smear, broken by offset bands ══
-    // a reflection is a coherent vertical column, shortened and darker than the
-    // source, broken by horizontal bands offset 1-2px — not scattered glints
-    signs.forEach(s=>{
-      if(s.dim)return;                     // paper doesn't reach the road
-      const rx=snap(s.cx);
-      const len=snap(roadH*0.80);
-      for(let ry=roadY;ry<roadY+len;ry+=PX){
-        const f=(ry-roadY)/len;
+    // ══ WET-ROAD REFLECTIONS ══
+    // A reflection keeps the order of what it mirrors: a shopfront sign lands
+    // against the far kerb, a sign a few floors up lands further out, and a
+    // rooftop sign does not reach this strip of road at all. They all used to
+    // start at the kerb and run 80% of the way down, which hung one coloured
+    // curtain over the whole carriageway; with the sun's column on top of that
+    // (a sun that is BEHIND the buildings cannot reach this road) the street
+    // read as open water. Each smear is still a coherent column broken by
+    // offset bands, never scattered glints.
+    const smear=(cx,w,col,start,len,a0)=>{
+      const rx=snap(cx);
+      for(let ry=start;ry<start+len&&ry<st.kerbY;ry+=PX){
+        const f=(ry-start)/len;
         const row=Math.round(ry/PX);
         if(rnd(row*1.9+rx*0.31)<0.16)continue;                 // occasional break only
         const off=snap((rnd(row*3.7)-0.5)*PX*2);               // 1px band offsets
-        const rw=snap(Math.max(PX*2,s.w*(0.55-f*0.28)));
-        g.globalAlpha=Math.max(0.03,0.17-f*0.13);
-        g.fillStyle=s.col;
+        const rw=snap(Math.max(PX*2,Math.min(w,PX*26)*(0.50-f*0.10)));   // a column, barely tapered
+        g.globalAlpha=Math.max(0.03,a0-f*(a0-0.04));
+        g.fillStyle=col;
         g.fillRect(snap(rx-rw/2+off),ry,rw,PX);
       }
+    };
+    signs.forEach(s=>{
+      if(s.dim||s.roof)return;             // paper doesn't reach the road; nor do the crowns
+      const sh=s.box?s.box.h:PX*10;
+      const up=Math.max(0,gY-(s.y+sh));    // the sign's foot above the street
+      const start=snap(roadY+up*0.22);
+      if(start>roadY+st.open*0.55)return;
+      smear(s.cx,s.w,s.col,start,snap(Math.min(st.open*0.50,PX*12+sh*0.5)),0.19);
     });
-    g.globalAlpha=1;
-    // the sun's column on the wet road — baked, no per-frame shimmer
-    for(let ry=roadY;ry<H;ry+=PX){
-      const f=(ry-roadY)/(H-roadY);
-      const row=Math.round(ry/PX);
-      if(rnd(row*3.7)<0.18+f*0.22)continue;
-      // taper the column rather than jittering every row: a reflection should
-      // read as one shape, not as a field of loose horizontal chips
-      const off=snap((rnd(row*11.3)-0.5)*PX*1.2);
-      const gw=snap(Math.max(PX*3,sunR*(0.62-f*0.42)));
-      g.globalAlpha=Math.max(0.03,0.18-f*0.13);
-      g.fillStyle=row%3===0?'#ff6a86':'#ff9e5c';
-      g.fillRect(snap(sunX+off-gw/2),ry,gw,PX);
+    // lamp heads and shop glass are the lights closest to the road
+    for(let i=0;i<7;i++){
+      const lx=snap(W*(0.06+i*0.145));
+      if(Math.abs(lx-W*0.80)<PX*30)continue;
+      smear(lx-PX,PX*8,'#b4dcff',roadY+PX*4,PX*10,0.16);
     }
     g.globalAlpha=1;
     bakeStreetProps(g);
@@ -3613,7 +3734,6 @@ const HOME=CITIES[0];
     bakeStringLights(g);
     bakeTubes(g);
     bakeStopDetails(g);          // after the tubes, so the dock's screen stays on top
-    bakeQuay(g);
   }
 
   // ── stop details — what the night-walk camera lands on at 3x. Each cluster
@@ -3842,39 +3962,71 @@ const HOME=CITIES[0];
   }
 
   // ── foreground plane ──
-  // The scene ran from far haze to the near kerb and then stopped: below the
-  // road the frame was open water, so the nearest depth plane was missing and
-  // nothing framed the composition. Atmospheric perspective wants its closest
-  // rank to be the darkest and the highest-contrast, and to carry no interior
-  // detail at all — read as pure silhouette. A quay rail supplies exactly that.
-  function bakeQuay(g){
-    const INK='#06030d';
-    const deck=snap(H-PX*4);                 // the surface we are standing on
-    const railTop=snap(H-PX*24);             // tall enough to register as a plane
+  // The scene ran from far haze to the road and then stopped, so the nearest
+  // depth plane was missing and nothing framed the composition. Atmospheric
+  // perspective wants its closest rank to be the darkest and the highest-
+  // contrast, and to carry almost no interior detail — read as silhouette.
+  // Our own side of the street supplies exactly that.
+  //
+  // It is its own layer, composited after the traffic. Baked into the near
+  // layer, the rail was drawn BEFORE the cars, so the near-lane car drove along
+  // in front of a railing it was supposed to be behind. And it is a pavement
+  // now, not a quay: a kerb stone, the slab we stand on, a guard rail with a
+  // gap and a dropped kerb where the crossing lands, and the utility pole the
+  // overhead wires hang from.
+  function bakeFront(){
+    Lfront.width=W;Lfront.height=H;const g=Lfront.getContext('2d');
+    const st=street(), kerbY=st.kerbY, railTop=st.railTop;
+    const INK='#06030d', SLAB='#120c1e', RIM=mix(RIM_NEAR,'#000000',0.5);
+    const gap0=st.cwC-st.cwHalf(1)-PX*4, gap1=st.cwC+st.cwHalf(1)+PX*4;
+    // the slab, the kerb stone catching the street's glow, the kerb face
+    g.fillStyle=SLAB;g.fillRect(0,kerbY,W,H-kerbY);
+    g.fillStyle=INK;g.fillRect(0,kerbY+PX,W,PX*2);
+    g.fillStyle=RIM;g.fillRect(0,kerbY,W,PX);
     g.fillStyle=INK;
-    g.fillRect(0,deck,W,H-deck);
-    g.fillRect(0,railTop,W,PX*2);            // one heavy top rail, nothing else
-    // A second horizontal rail closed the gaps into rectangles and the whole
-    // thing read as brickwork. Posts alone keep the plane open: you look
-    // through a railing, which is what makes it sit in front of the water
-    // rather than replacing it.
-    for(let x=snap(PX*5);x<W;x+=PX*26)
-      g.fillRect(x,railTop,PX*2,deck-railTop);
-    // two bollards and a slack chain — the one curve in a field of verticals
-    const bx=[snap(W*0.15),snap(W*0.30)];
-    bx.forEach(x=>{
-      g.fillRect(x-PX*3,railTop-PX*3,PX*6,deck-railTop+PX*3);
-      g.fillRect(x-PX*4,railTop-PX*3,PX*8,PX*2);
-    });
-    const span=bx[1]-bx[0];
-    for(let x=0;x<=span;x+=PX){
-      const f=span?x/span:0;
-      g.fillRect(snap(bx[0]+x),snap(railTop+PX+4*f*(1-f)*PX*7),PX,PX);
+    for(let x=snap(PX*9);x<W;x+=PX*22)g.fillRect(x,kerbY+PX*3,PX,H-kerbY-PX*3);   // slab joints
+    // dropped kerb at the crossing, with a strip of tactile paving behind it
+    g.fillStyle=SLAB;g.fillRect(gap0,kerbY,gap1-gap0,PX*3);
+    g.fillStyle=RIM;g.fillRect(gap0,kerbY+PX*2,gap1-gap0,PX);
+    g.fillStyle='#4a3f24';
+    for(let x=gap0+PX*2,k=0;x<gap1-PX*2;x+=PX*2,k++)g.fillRect(x,kerbY+PX*(4+(k&1)*2),PX,PX);
+    // guard rail: one heavy top rail on posts. (A second horizontal rail closed
+    // the gaps into rectangles and the whole thing read as brickwork; posts
+    // alone keep it something you look THROUGH.) It breaks for the crossing.
+    g.fillStyle=INK;
+    g.fillRect(0,railTop,gap0,PX*2);g.fillRect(gap1,railTop,W-gap1,PX*2);
+    for(let x=snap(PX*5);x<W;x+=PX*26){
+      if(x+PX*2>gap0-PX*5&&x<gap1+PX*5)continue;
+      g.fillRect(x,railTop,PX*2,kerbY-railTop+PX);
     }
+    [gap0-PX*3,gap1].forEach(x=>g.fillRect(x,railTop-PX,PX*3,kerbY-railTop+PX*2));  // end posts
     // one dim line catching the city's glow along the rail, so the foreground
     // belongs to the palette without competing with the skyline for attention
-    g.fillStyle=mix(RIM_NEAR,'#000000',0.5);
-    g.fillRect(0,railTop-PX,W,PX);
+    g.fillStyle=RIM;
+    g.fillRect(0,railTop-PX,gap0-PX*3,PX);g.fillRect(gap1+PX*3,railTop-PX,W-gap1-PX*3,PX);
+
+    // ── utility pole ── shaft, a crossarm under each of the two power spans, a
+    // transformer can between them, a clamp and a splice box on the low cable
+    const px=poleX(), wr=wireSpecs();
+    const top=wr[0][0]-PX*3;
+    g.fillStyle=INK;
+    g.fillRect(px-PX,top,PX*3,kerbY+PX*2-top);
+    g.fillRect(px-PX*6,wr[0][0]+PX,PX*13,PX);                   // top crossarm
+    g.fillRect(px-PX*6,wr[0][0],PX,PX);g.fillRect(px+PX*6,wr[0][0],PX,PX);   // spare insulators
+    for(let k=1;k<=3;k++){                                       // its two braces
+      g.fillRect(px-PX-k*PX,wr[0][0]+PX+k*PX,PX,PX);
+      g.fillRect(px+PX+k*PX,wr[0][0]+PX+k*PX,PX,PX);
+    }
+    g.fillRect(px-PX*4,wr[1][0]+PX,PX*9,PX);                    // second arm
+    const canH=Math.max(PX*5,Math.min(PX*9,wr[2][0]-wr[1][0]-PX*4));
+    g.fillRect(px-PX*7,wr[1][0]+PX*3,PX*5,canH);                // transformer
+    g.fillRect(px-PX*6,wr[1][0]+PX*2,PX*3,PX);                  // its bushing
+    g.fillRect(px-PX*2,wr[1][0]+PX*4,PX,PX);                    // and bracket
+    g.fillRect(px-PX*2,wr[2][0]-PX,PX*5,PX*3);                  // cable clamp
+    g.fillRect(px-PX*13,wr[2][0]+PX,PX*6,PX*3);                 // splice box riding the cable
+    g.fillStyle=RIM;
+    g.fillRect(px-PX,top,PX,kerbY-top);                          // lit flank, toward the city
+    g.fillRect(px-PX*7,wr[1][0]+PX*3,PX,canH);
   }
 
   // ── street-level props, scaled to the 10-logical-px figure ──
@@ -3945,18 +4097,30 @@ const HOME=CITIES[0];
     // lamp-side top caps — glossy plastic catching the streetlight
     g.fillStyle=RIM_NEAR;
     g.fillRect(tx,gY-PX*5,PX*2,PX);g.fillRect(tx+PX*4,gY-PX*4,PX*2,PX);
-    // one waiting figure at the crossing (10 logical px)
-    const fx=snap(W*0.30)+PX*34;
+    // one figure waiting to cross (10 logical px). They used to stand 40px away
+    // from the crossing they were described as waiting at; now they are at its
+    // kerb, under a pedestrian signal that is holding them on red while the
+    // traffic runs — one small story the whole street band agrees on.
+    const st=street();
+    const fy=st.roadY-PX*4, fx=st.cwC-st.cwHalf(0)-PX*7;
     // soft pool under the figure so they sit on the pavement, not float on it
-    g.fillStyle=LAMP_OUT;g.fillRect(fx-PX*3,gY,PX*9,PX*3);
+    g.fillStyle=LAMP_OUT;g.fillRect(fx-PX*3,fy,PX*9,PX*2);
     g.fillStyle='#0d0a16';
-    g.fillRect(fx,gY-PX*4,PX,PX*4);g.fillRect(fx+PX*2,gY-PX*4,PX,PX*4);
-    g.fillRect(fx,gY-PX*8,PX*3,PX*4);
-    g.fillRect(fx+PX,gY-PX*10,PX*2,PX*2);
+    g.fillRect(fx,fy-PX*4,PX,PX*4);g.fillRect(fx+PX*2,fy-PX*4,PX,PX*4);
+    g.fillRect(fx,fy-PX*8,PX*3,PX*4);
+    g.fillRect(fx+PX,fy-PX*10,PX*2,PX*2);
     // sun-side (right) edge of the torso picks up the warm rim
-    g.fillStyle=RIM_NEAR;g.fillRect(fx+PX*2,gY-PX*8,PX,PX*2);
+    g.fillStyle=RIM_NEAR;g.fillRect(fx+PX*2,fy-PX*8,PX,PX*2);
     // phone screen — 2x2 solid so the quantiser keeps it
-    g.fillStyle=PHONE_GLOW;g.fillRect(fx+PX*3,gY-PX*7,PX*2,PX*2);
+    g.fillStyle=PHONE_GLOW;g.fillRect(fx+PX*3,fy-PX*7,PX*2,PX*2);
+    // the signal: a post at the kerb on the far side of the bars, head turned
+    // toward the crossing, upper lamp lit
+    const sgx=st.cwC+st.cwHalf(0)+PX*4, sgy=st.roadY-PX*3;
+    g.fillStyle=METAL;g.fillRect(sgx,sgy-PX*15,PX,PX*15);
+    g.fillStyle='#1a1626';g.fillRect(sgx-PX*3,sgy-PX*17,PX*4,PX*7);
+    g.fillStyle='#d02438';g.fillRect(sgx-PX*2,sgy-PX*16,PX*2,PX*2);
+    g.fillStyle='#16141c';g.fillRect(sgx-PX*2,sgy-PX*13,PX*2,PX*2);
+    g.fillStyle=VEND_GLOW;g.fillRect(sgx-PX*4,sgy-PX*16,PX,PX*2);
   }
 
   // ════ PALETTE SNAP ════
@@ -3991,7 +4155,7 @@ const HOME=CITIES[0];
     // vending machine to window-blue and road-grey and it read as a different object
     ['#b8b8c8','#a31022','#d02438','#1a1626','#1c1626','#16141c'].forEach(add);
     add('#fff4fa');add('#fff6e0');
-    // the smoker outside the konbini, and the quay silhouette. A cigarette ember
+    // the smoker outside the konbini, and the foreground silhouette. A cigarette ember
     // is four device pixels of saturated orange with nothing else near it in the
     // palette, so the quantizer snapped it into the wall behind him and he lost
     // the one thing that told you what he was doing.
@@ -4052,7 +4216,7 @@ const HOME=CITIES[0];
 
   function bakeAll(){
     genCity();bakeSun();bakeSky();placeSigns();
-    bakeBack();bakeMid();bakeNear();
+    bakeBack();bakeMid();bakeNear();bakeFront();
     buildQuant();
     // only the opaque baked layers are snapped. Sign/sun sprites are NOT:
     // their glow lives in low-alpha pixels whose RGB is the full neon, so
@@ -4099,8 +4263,8 @@ const HOME=CITIES[0];
   }
 
   function drawTrain(){
-    // a metro threading BEHIND the mid towers on the viaduct deck (bakeMid
-    // lays the deck before the towers, so the train must composite there too)
+    // a metro on the viaduct deck, in front of the mid towers and behind the
+    // near row (it composites between those two layers)
     const deckY=snap(gY*0.50)+PX*7;
     const carL=PX*34, gap=PX*3, nCars=3;
     const len=nCars*carL+(nCars-1)*gap;
@@ -4120,6 +4284,13 @@ const HOME=CITIES[0];
       ctx.fillStyle='#1b1834';
       ctx.fillRect(x+PX*11,topY+PX*3,PX*2,PX*4);
       ctx.fillRect(x+carL-PX*13,topY+PX*3,PX*2,PX*4);
+      if(c!==1){                              // pantograph on the end cars
+        ctx.fillStyle='#141126';
+        const pm=snap(x+carL/2);
+        ctx.fillRect(pm-PX*2,topY-PX,PX,PX);ctx.fillRect(pm+PX,topY-PX,PX,PX);
+        ctx.fillRect(pm-PX,topY-PX*2,PX*2,PX);
+        ctx.fillRect(pm-PX*2,topY-PX*3,PX*4,PX);
+      }
     }
     // cab nose on the leading (left) end — a window band that starts mid-air
     // reads as a clipped sprite, not as a train with a front
@@ -4232,74 +4403,86 @@ const HOME=CITIES[0];
     }
   }
 
-  function drawTraffic(){
-    const gh=H-gY;
-    const roadY=snap(gY+gh*0.34),roadH=H-roadY;
-    for(let i=0;i<traffic.length;i++){
-      const car=traffic[i];
-      // near lane is closer to the viewer: bigger and faster (perspective)
-      const near=car.lane===1;
-      const S=near?1.4:1.0;
-      car.x+=car.speed*PX*(near?1.1:0.75);
-      if(car.speed>0&&car.x>W+PX*30)car.x=-PX*30;
-      if(car.speed<0&&car.x<-PX*30)car.x=W+PX*30;
-      const fwd=car.speed>0;
-      const y=snap(near?roadY+roadH*0.72:roadY+roadH*0.28);
-      const x=snap(car.x);
-      const L=snap(PX*13*S), bH=snap(PX*4*S), cH=snap(PX*3*S);
-      // Detail stays at one logical pixel whichever lane the car is in: scaling
-      // it too got rounded straight back to PX by snap(), so the near car paid
-      // for the multiply and looked identical.
-      const u=PX;
-      const cabX=x+snap(PX*3*S), cabW=snap(PX*7*S);
-      // ── wheels straddle the body's lower edge. Sitting entirely beneath it
-      // they read as two shadow gaps under a brick rather than as wheels.
-      ctx.fillStyle='#0e0a16';
-      const wx1=x+u*2, wx2=x+L-u*5;
-      ctx.fillRect(wx1,y+bH-u,u*3,u*2);
-      ctx.fillRect(wx2,y+bH-u,u*3,u*2);
-      // ── body
-      ctx.fillStyle=car.body;
-      ctx.fillRect(x,y,L,bH);
-      // hubs, once the body is down, so they sit inside the arch
-      ctx.fillStyle='#3a3450';
-      ctx.fillRect(wx1+u,y+bH,u,u);ctx.fillRect(wx2+u,y+bH,u,u);
-      // ── cabin, stepped in at the roof. A flat-topped block the same width as
-      // its base is the single thing that made these read as toys.
-      ctx.fillStyle=car.body;
-      ctx.fillRect(cabX+u,y-cH,cabW-u*2,u);
-      ctx.fillRect(cabX,y-cH+u,cabW,cH-u);
-      // ── glass, split by a pillar rather than one slab pane
-      const wq=Math.max(u,snap((cabW-u*3)/2));
-      ctx.fillStyle='#8fd8f0';ctx.globalAlpha=0.6;
-      ctx.fillRect(cabX+u,y-cH+u,wq,Math.max(u,cH-u*2));
-      ctx.fillRect(cabX+u*2+wq,y-cH+u,wq,Math.max(u,cH-u*2));
-      ctx.globalAlpha=1;
-      // ── bumpers: the ends darken instead of running square into the road
-      ctx.globalAlpha=0.5;ctx.fillStyle='#0e0a16';
-      ctx.fillRect(x,y+bH-u,u,u);ctx.fillRect(x+L-u,y+bH-u,u,u);
-      ctx.globalAlpha=1;
-      // ── trim: a short accent along the lower body. At full length and 0.9
-      // alpha it was a neon strip running the whole car and it owned the shape.
-      ctx.globalAlpha=0.4;ctx.fillStyle=car.trim;
-      ctx.fillRect(x+u*2,y+bH-u*2,L-u*4,u);ctx.globalAlpha=1;
-      // head / tail lamps + cone
-      if(car.head){
-        ctx.fillStyle='#ffeab0';
-        ctx.fillRect(fwd?x+L:x-snap(PX*S),y+snap(PX*S),snap(PX*S),snap(PX*2*S));
-        ctx.globalAlpha=0.14;
-        for(let k=1;k<=8;k++){
-          const w2=snap(PX*S);
-          ctx.fillRect(fwd?x+L+k*w2:x-w2-k*w2,y+snap(PX*S),w2,snap(PX*S)+Math.floor(k/3)*snap(PX*S));
-        }
-        ctx.globalAlpha=1;
+  // One vehicle, drawn in logical pixels. Measured against the 10px figure on
+  // the pavement a saloon is 26 long and 8 high. The old cars were 13 by 7 —
+  // smaller than the people walking BEHIND them — and that, more than anything
+  // else in the band, is what let the road read as a canal with toys on it.
+  // ax runs rear to front, ay is the height of a rect's top edge above the
+  // wheel line; R() mirrors for the lane that runs the other way.
+  function drawCar(car,x,base,big){
+    const u=PX, fwd=car.lane===0, k=car.kind, body=car.body;
+    const Lc=(k==='bus'?58:k==='van'?27:k==='hatch'?22:26)+(big?2:0);
+    const R=(ax,ay,w,h)=>ctx.fillRect(fwd?x+ax*u:x+(Lc-ax-w)*u,base-ay*u,w*u,h*u);
+    const LIT=mix(body,'#ffffff',0.16), DARK=mix(body,'#000000',0.38);
+    const wheel=(w,d)=>{                    // d = diameter: 4 on a car, 5 on the bus
+      ctx.fillStyle='#0b0714';R(w+1,d,d-2,d);R(w,d-1,d,d-2);
+      ctx.fillStyle='#4a4460';R(w+1,d-1,d-2,d-2);
+      if(d>4){ctx.fillStyle='#0b0714';R(w+2,d-2,d-4,d-4);}
+    };
+    // contact shadow: what sits the car on the road
+    ctx.globalAlpha=0.55;ctx.fillStyle='#0b0714';R(1,1,Lc-2,2);ctx.globalAlpha=1;
+    if(k==='bus'){
+      ctx.fillStyle=body;R(1,15,Lc-2,14);R(0,14,1,12);R(Lc-1,14,1,12);
+      ctx.fillStyle=LIT;R(2,15,Lc-4,1);
+      ctx.fillStyle=DARK;R(1,4,Lc-2,3);
+      ctx.fillStyle='#3ee6ff';ctx.globalAlpha=0.45;R(1,6,Lc-2,1);ctx.globalAlpha=1;   // livery stripe
+      // lit saloon: one continuous window band, mullions, a few heads
+      ctx.fillStyle='#cfe8f4';R(3,13,Lc-7,5);
+      ctx.fillStyle=body;
+      for(let m=9;m<Lc-12;m+=7)R(m,13,1,5);
+      ctx.fillStyle='#2a3048';
+      [6,13,20,34,41].forEach((h,i)=>{if(h<Lc-14)R(h,10+(i&1),2,2+(i&1));});
+      ctx.fillStyle=DARK;R(Lc-12,13,5,11);                      // front door
+      ctx.fillStyle='#9fc4d8';R(Lc-11,12,1,6);R(Lc-9,12,1,6);
+      ctx.fillStyle='#ffb14d';R(Lc-16,14,10,1);                  // destination board
+      wheel(8,5);wheel(Lc-14,5);
+      ctx.fillStyle='#ffeab0';R(Lc-1,5,1,2);
+      ctx.fillStyle='#ff3a4a';R(0,6,1,2);
+    } else {
+      const bodyH=big?5:4, cabH=(big?4:3)+(k==='van'?2:0), bt=1+bodyH;
+      const cA=k==='sedan'||k==='taxi'?Math.round(Lc*0.20):1;
+      const cB=k==='van'?Lc-4:Math.round(Lc*(k==='hatch'?0.70:0.72));
+      const inR=j=>k==='sedan'||k==='taxi'?j:(j===cabH-1?1:0);
+      const inF=j=>k==='van'?Math.min(j,2):j;
+      ctx.fillStyle=body;
+      R(1,bt,Lc-2,bodyH);R(0,bt-1,1,bodyH-2);R(Lc-1,bt-1,1,bodyH-2);
+      for(let j=0;j<cabH;j++){
+        ctx.fillStyle=j===cabH-1?LIT:body;
+        R(cA+inR(j),bt+j+1,cB-cA-inR(j)-inF(j),1);
       }
-      ctx.fillStyle='#ff3a4a';
-      ctx.fillRect(fwd?x-snap(PX*S):x+L,y+snap(PX*S),snap(PX*S),snap(PX*S));
-      // wet-road reflection under the car
-      ctx.globalAlpha=0.14;ctx.fillStyle=car.trim;
-      ctx.fillRect(x+snap(PX*S),y+bH+snap(PX*2*S),L-snap(PX*2*S),snap(PX*S));
+      ctx.fillStyle=LIT;R(2,bt,Lc-4,1);                          // shoulder line
+      ctx.fillStyle=DARK;R(1,2,Lc-2,1);                          // sill
+      // glass, split by pillars rather than one slab pane
+      const pil=k==='van'?[cA+7,Math.round((cA+cB)/2)+2]:[Math.round((cA+cB)/2)];
+      ctx.fillStyle='#8fd8f0';ctx.globalAlpha=0.6;
+      for(let j=0;j<cabH-1;j++){
+        let g0=cA+inR(j)+1;const g1=cB-inF(j)-1;
+        pil.concat([g1]).forEach(pv=>{if(pv>g0)R(g0,bt+j+1,Math.min(pv,g1)-g0,1);g0=pv+1;});
+      }
       ctx.globalAlpha=1;
+      if(k==='taxi'){ctx.fillStyle='#ffd23a';R(Math.round((cA+cB)/2)-1,bt+cabH+1,3,1);}
+      wheel(3,4);wheel(Lc-7,4);
+      ctx.fillStyle='#ffeab0';R(Lc-1,bt-1,1,2);
+      ctx.fillStyle='#ff3a4a';R(0,bt-1,1,2);
+    }
+    // lamps on a wet road: the light lies ON the tarmac ahead, in two steps,
+    // and each lamp leaves a streak under itself. (A block of beam hanging in
+    // the air at bumper height read as a grey box being pushed along.)
+    ctx.fillStyle='#ffeab0';
+    ctx.globalAlpha=0.26;R(Lc,1,7,1);
+    ctx.globalAlpha=0.12;R(Lc+7,1,7,1);R(Lc+1,0,10,1);
+    ctx.fillStyle='#ff3a4a';ctx.globalAlpha=0.28;R(-2,0,5,1);
+    ctx.globalAlpha=1;
+  }
+
+  function drawTraffic(){
+    const st=street(), loopW=W+PX*160;
+    for(let i=0;i<traffic.length;i++){
+      const car=traffic[i], near=car.lane===1;
+      car.x+=(near?-1.05:0.8)*PX;
+      if(car.x>W+PX*80)car.x-=loopW;
+      if(car.x<-PX*80)car.x+=loopW;
+      drawCar(car,snap(car.x),near?st.laneNear:st.laneFar,near);
     }
   }
 
@@ -4323,17 +4506,13 @@ const HOME=CITIES[0];
     }
   }
 
-  // foreground framing: dark power lines across the upper sky, outer margin only
+  // foreground framing: the overhead wires. Their supports are the pole baked
+  // into the front layer and its neighbour out of frame to the left.
   function drawForeground(){
     ctx.fillStyle='#0a0417';
     const WSTEP=PX*4;
-    const wireY=(y0,sag,seed2,fr)=>{
-      const par=4*fr*(1-fr);
-      return snap(y0+par*sag+Math.sin(t*0.015+seed2)*PX*0.5*par);
-    };
-    const wires=[[snap(gY*0.05),snap(gY*0.12),0.0],
-                 [snap(gY*0.085),snap(gY*0.14),1.4],
-                 [snap(gY*0.12),snap(gY*0.10),2.7]];
+    const wires=wireSpecs();
+    const wy=(wr,x)=>wireAt(wr,x,Math.sin(t*0.015+wr[2])*PX*0.5);
     // the billboard owns its sky — a wire slicing through the flagship text
     // reads as a compositing bug, so spans break around it
     const bb=signs.find(s=>s.roof&&s.host&&s.host.hero);
@@ -4341,9 +4520,9 @@ const HOME=CITIES[0];
                       y+PX>bb.box.y-PX*2&&y<bb.box.y+bb.box.h+PX*2;
     wires.forEach(wr=>{
       for(let x=0;x<=W;x+=WSTEP){
-        const wy=wireY(wr[0],wr[1],wr[2],W>0?x/W:0);
-        if(inBB(x,wy))continue;
-        ctx.fillRect(snap(x),wy,WSTEP,PX);
+        const y=wy(wr,x);
+        if(inBB(x,y))continue;
+        ctx.fillRect(snap(x),y,WSTEP,PX);
       }
     });
     for(let i=0;i<4;i++){
@@ -4351,7 +4530,7 @@ const HOME=CITIES[0];
       const wi=i%wires.length;
       if(Math.floor(step4()*0.02+rnd(i*3.1)*7)%9===0)continue;
       const bx=snap(fx*W);
-      const by=wireY(wires[wi][0],wires[wi][1],wires[wi][2],fx);
+      const by=wy(wires[wi],bx);
       if(inBB(bx,by))continue;             // no birds perched on skipped wire
       ctx.fillRect(bx,by-PX*2,PX*2,PX*2);
       ctx.fillRect(bx+PX*(rnd(i)>0.5?2:-1),by-PX*3,PX,PX);
@@ -4377,6 +4556,7 @@ const HOME=CITIES[0];
     drawSigns();
     drawWalkers();
     drawTraffic();
+    ctx.drawImage(Lfront,0,0);
     drawForeground();
   }
 
